@@ -1,12 +1,12 @@
 {
-  "version": "1.0.2",
-  "code": 3,
+  "version": "1.0.3",
+  "code": 4,
   "minAndroid": 8,
   "publishedAt": "2026-12-26",
-  "notes": "不在同一局域网或软件中心不可用时可走 GitHub 镜像：更新源新增 gh-proxy、jsDelivr 镜像并回退 GitHub 直连；下载安装包自动按 gh-proxy.com → ghproxy.net → hk.gh-proxy.com → GitHub 直连顺序重试，任一下载经 SHA-256 校验通过后安装",
+  "notes": "应用内升级体验优化：双源竞速下载（两个 GitHub 镜像同时下、谁先完成用谁，卡住的源约 10 秒自动切换），显示实时速度/剩余时间/已下载大小，下载中可随时取消；下载完成并校验通过的安装包会保留在本机，未安装成功时点「重新安装」直接调起系统安装，不再重复下载",
   "apk": {
-    "name": "yunyu-ledger-1.0.2.apk",
-    "size": 3585136,
-    "sha256": "333eb2319fb88346f85b779de93061455e0778619565518d21edb949e48dfbe5"
+    "name": "yunyu-ledger-1.0.3.apk",
+    "size": 3588751,
+    "sha256": "9c8e6583435e237865bb5270b722e29831a9057ac56f1ab590b9b709752e2ae3"
   }
 }
