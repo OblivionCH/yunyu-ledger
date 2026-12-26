@@ -39,12 +39,12 @@
 
 APK 内置「我的 → 版本与更新」：
 
-1. 依次检查更新源：**云屿软件中心**（同一局域网，若已填写地址）→ **GitHub 镜像**（gh-proxy.com、jsDelivr）→ **GitHub Release 直连** → **raw 直连**。不在同一局域网（软件中心不可达）或国外访问慢时，自动落到镜像，无需手动切换
-2. 发现新版本后，原生层按候选地址下载 APK（先把同一文件依次经 gh-proxy.com / ghproxy.net / hk.gh-proxy.com 镜像尝试，最后直连 GitHub；软件中心发现时先试软件中心下载），边下边算 SHA-256，校验大小与哈希，某个源失败自动换下一个
-3. 校验通过后通过 FileProvider 调起系统安装，覆盖安装保留本机账本与照片
+1. 依次检查更新源：**云屿软件中心**（同一局域网，若已填写地址）→ **GitHub 镜像**（gh-proxy.com、gh-proxy.org、jsDelivr）→ **GitHub Release 直连** → **raw 直连**。不在同一局域网（软件中心不可达）或国外访问慢时，自动落到镜像，无需手动切换
+2. 发现新版本后，原生层**双源竞速**下载 APK：两个工作线程同时从候选源下载（gh-proxy.com / gh-proxy.org / ghproxy.net / hk.gh-proxy.com 镜像，最后 GitHub 直连；软件中心发现时先试软件中心下载），谁先完成且 SHA-256 与大小校验通过就用谁；某个源无数据超过 10 秒自动断开换下一个。界面实时显示百分比、速度、约剩时间、已下载大小与源序号，下载中可随时「取消下载」
+3. 校验通过后通过 FileProvider 调起系统安装，覆盖安装保留本机账本与照片；已校验的安装包保留在本机（`Android/data/club.yunyu.ledger/files/updates/`），未装成功时按钮变为「安装已下载的 / 重新安装」，**不会重复下载**
 4. 首次安装需允许「安装未知应用」，应用会引导到系统设置页
 
-原生桥 `LedgerNative`（`android/app/src/main/java/club/yunyu/ledger/LedgerNativePlugin.java`）：`getVersion`、`canInstall`、`openInstallSettings`、`downloadAndInstall`、`downloadProgress` 事件；返回键先交给网页层 `window.__handleBack()` 关闭弹层 / 回到上一分段 / 回到记账台，再由系统处理。
+原生桥 `LedgerNative`（`android/app/src/main/java/club/yunyu/ledger/LedgerNativePlugin.java`）：`getVersion`、`hasCached`、`canInstall`、`openInstallSettings`、`downloadAndInstall`、`cancelDownload`、`downloadProgress` 事件（percent / received / total / speed / index / count）；返回键先交给网页层 `window.__handleBack()` 关闭弹层 / 回到上一分段 / 回到记账台，再由系统处理。
 
 ## 开发与构建
 

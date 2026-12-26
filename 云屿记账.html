@@ -403,7 +403,7 @@ textarea.inp{resize:vertical;min-height:62px}
 /* 云屿记账：快记优先，树只是回顾形态。所有数据仅存本机，不联网。
  * APP_VERSION 由 tools/bump-version.mjs 同步（与 APK versionName 一致） */
 const KEY='yunyu_ledger_v1';
-const APP_VERSION='1.0.2';
+const APP_VERSION='1.0.3';
 const UPD={repo:'OblivionCH/yunyu-ledger',pkg:'club.yunyu.ledger'};
 const PAYS=['微信','支付宝','银行卡','现金','医保','其他'];
 const THEMES={
@@ -445,7 +445,7 @@ const S={data:null,view:'pad',review:'tree',year:2026,month:12,mode:'month',dim:
   pmap:{},idb:false,undo:null,importMode:'replace',medSel:null,
   pad:{amount:'',title:'',photos:[],memberId:'',eventId:'',cat:'婴儿用品',date:'',autoDate:true},
   appV:{name:APP_VERSION,code:0,native:false},
-  upd:{state:'idle',msg:'',available:null,latest:null,percent:0,source:'',err:''}};
+  upd:{state:'idle',msg:'',available:null,latest:null,percent:0,received:0,total:0,speed:0,srcIdx:0,srcCount:0,source:'',cached:false,cancelling:false,err:''}};
 
 const uid=()=>'r'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1309,6 +1309,31 @@ function appVer(){return (S.appV&&S.appV.name)||APP_VERSION;}
 function nativeBridge(){return (window.Capacitor&&window.Capacitor.Plugins&&window.Capacitor.Plugins.LedgerNative)||window.LedgerNative||null;}
 function isNativeApp(){return !!(window.Capacitor&&window.Capacitor.isNativePlatform&&window.Capacitor.isNativePlatform());}
 function updateNavDot(){const d=document.getElementById('navDot');if(d)d.classList.toggle('hidden',!S.upd.available);}
+function updFmtSize(b){b=Number(b)||0;if(b>=1048576)return (b/1048576).toFixed(1)+' MB';if(b>=1024)return Math.round(b/1024)+' KB';return Math.round(b)+' B';}
+function updFmtSpeed(bps){bps=Number(bps)||0;if(bps>=1048576)return (bps/1048576).toFixed(1)+' MB/s';return Math.max(0,Math.round(bps/1024))+' KB/s';}
+function updDownText(l){
+  const u=S.upd,ver=l?l.version:'';
+  let s='正在下载 v'+ver+'… '+Math.max(0,Math.min(100,u.percent||0))+'%';
+  if(u.speed>0)s+=' · '+updFmtSpeed(u.speed);
+  const total=u.total||(l&&l.size)||0,got=u.received||0;
+  if(u.speed>0&&total>got&&got>0)s+=' · 约剩 '+Math.max(1,Math.ceil((total-got)/u.speed))+' 秒';
+  if((u.srcCount||0)>0&&(u.srcIdx||0)>0)s+=' · 源 '+u.srcIdx+'/'+u.srcCount;
+  return s;
+}
+function updDownSub(l){
+  const u=S.upd,total=u.total||(l&&l.size)||0,got=Math.min(total,u.received||0);
+  if(u.cancelling)return '正在取消下载…';
+  let s=total?('已下载 '+updFmtSize(got)+' / '+updFmtSize(total)):'';
+  return (s?s+' · ':'')+'双源同时下载，卡住的源会自动跳过；可随时取消';
+}
+async function refreshCached(l){
+  if(!l||!S.appV.native)return;
+  const nb=nativeBridge();if(!(nb&&typeof nb.hasCached==='function'))return;
+  try{
+    const r=await nb.hasCached({fileName:l.fileName,sha256:l.sha256,size:l.size||0});
+    if(S.upd&&S.upd.available&&S.upd.available.sha256===l.sha256){S.upd.cached=!!(r&&r.cached);renderUpdBody();}
+  }catch(e){}
+}
 async function initAppInfo(){
   const nb=nativeBridge();
   S.appV.native=isNativeApp()||!!(nb&&nb.getVersion);
@@ -1317,30 +1342,48 @@ async function initAppInfo(){
   }
   if(nb&&typeof nb.addListener==='function'){
     try{nb.addListener('downloadProgress',d=>{
-      if(S.upd.state==='downloading'){S.upd.percent=Math.max(0,Math.min(100,Number(d&&d.percent)||0));
-        const bar=document.querySelector('#updBody .upd-bar i');if(bar)bar.style.width=S.upd.percent+'%';
-        const b=document.querySelector('#updBody .upd-line b');if(b)b.textContent='正在下载 v'+(S.upd.available?S.upd.available.version:'')+'… '+S.upd.percent+'%';}
+      if(S.upd.state!=='downloading')return;
+      d=d||{};
+      S.upd.percent=Math.max(0,Math.min(100,Number(d.percent)||0));
+      S.upd.speed=Math.max(0,Number(d.speed)||0);
+      S.upd.received=Math.max(0,Number(d.received)||0);
+      if(Number(d.total)>0)S.upd.total=Number(d.total);
+      if(Number(d.index)>0)S.upd.srcIdx=Number(d.index);
+      if(Number(d.count)>0)S.upd.srcCount=Number(d.count);
+      const bar=document.querySelector('#updBody .upd-bar i');if(bar)bar.style.width=S.upd.percent+'%';
+      const b=document.querySelector('#updBody .upd-lmsg');if(b)b.textContent=updDownText(S.upd.available);
+      const sub=document.getElementById('updSpeed');if(sub)sub.textContent=updDownSub(S.upd.available);
     });}catch(e){}
   }
 }
 function updBodyHTML(){
-  const u=S.upd,nat=S.appV.native;
+  const u=S.upd,nat=S.appV.native,dl=u.state==='downloading';
   const icon={idle:'🔄',checking:'⏳',available:'🎁',latest:'✅',downloading:'⬇️',done:'🎉',error:'⚠️'}[u.state]||'🔄';
-  const msg=u.msg||'检查是否有新版本';
-  let h=`<div class="upd-line"><span class="upd-ic">${icon}</span><div style="flex:1;min-width:0"><b>${esc(msg)}</b>
+  const msg=dl?updDownText(u.available):(u.msg||'检查是否有新版本');
+  let h=`<div class="upd-line"><span class="upd-ic">${icon}</span><div style="flex:1;min-width:0"><b class="upd-lmsg">${esc(msg)}</b>
     <div class="tiny muted">${u.source?'来源：'+esc(u.source):(nat?'通过云屿软件中心或 GitHub 获取升级包':'当前为网页预览版，打包 APK 后可在应用内直接升级')}</div></div></div>`;
-  if(u.state==='downloading')h+=`<div class="upd-bar"><i style="width:${Math.max(2,Math.min(100,u.percent||0))}%"></i></div>`;
+  if(dl){
+    h+=`<div class="upd-bar"><i style="width:${Math.max(2,Math.min(100,u.percent||0))}%"></i></div>`;
+    h+=`<div class="hint" id="updSpeed" style="margin-top:7px">${esc(updDownSub(u.available))}</div>`;
+  }
   if(u.available&&u.available.notes)h+=`<div class="note" style="margin-bottom:9px">${esc(u.available.notes)}</div>`;
-  const busy=u.state==='checking'||u.state==='downloading';
+  const busy=u.state==='checking'||dl;
   h+=`<div class="upd-actions"><button class="btn btn-sm ${u.available?'btn-line':'btn-soft'}" data-act="upd-check" ${busy?'disabled style="opacity:.55"':''}>${u.state==='checking'?'检查中…':'检查更新'}</button>`;
-  if(u.available)h+=`<button class="btn btn-sm btn-primary" data-act="upd-go">${nat?'立即升级':'下载'} v${esc(u.available.version)}</button>`;
+  if(dl){
+    h+=`<button class="btn btn-sm btn-line" data-act="upd-cancel" ${u.cancelling?'disabled style="opacity:.55"':''}>${u.cancelling?'正在取消…':'取消下载'}</button>`;
+  }else if(u.available){
+    let txt=nat?(u.cached?'安装已下载的 v'+esc(u.available.version):'立即升级 v'+esc(u.available.version)):'下载 v'+esc(u.available.version);
+    if(u.state==='done')txt='重新安装 v'+esc(u.available.version);
+    h+=`<button class="btn btn-sm btn-primary" data-act="upd-go">${txt}</button>`;
+  }
   h+=`</div>`;
+  if(u.state==='done')h+=`<div class="hint" style="margin-top:8px">安装包已校验并保存在本机，未安装成功时点「重新安装」直接调起系统安装，<b>不会重复下载</b>。</div>`;
   h+=`<div class="upd-cfg"><input class="inp" id="mchubInput" placeholder="云屿软件中心地址（可选）如 http://192.168.1.5:8787" value="${esc(S.data.settings.mchub||'')}"><button class="btn btn-sm btn-line" data-act="save-mchub">保存</button></div>
-    <div class="hint">同一局域网优先走云屿软件中心（更快）；不在同一局域网或软件中心不可达时，自动改走 GitHub 镜像（gh-proxy、jsDelivr）再回退 GitHub 直连。下载安装包会依次尝试多个地址并校验 SHA-256。${nat?'':' 网页预览版点「下载」会在新页面打开安装包地址。'}</div>`;
+    <div class="hint">同一局域网优先走云屿软件中心；不在同一局域网或软件中心不可达时走 GitHub 镜像（gh-proxy、jsDelivr）再回退直连。下载时两个镜像同时下、谁快用谁，卡住的源约 10 秒自动换下一个，全程可取消；下载完成后保留安装包，不会重复下载。${nat?'':' 网页预览版点「下载」会在新页面打开安装包地址。'}</div>`;
   return h;
 }
 function renderUpdBody(){const b=document.getElementById('updBody');if(b)b.innerHTML=updBodyHTML();updateNavDot();}
-const UPD_MIRRORS=['https://gh-proxy.com/','https://ghproxy.net/','https://hk.gh-proxy.com/'];
+const UPD_MIRRORS=['https://gh-proxy.com/','https://gh-proxy.org/','https://ghproxy.net/','https://hk.gh-proxy.com/'];
 function ghRelUrl(ver,fn){return 'https://github.com/'+UPD.repo+'/releases/download/v'+ver+'/'+fn;}
 function ghAssetUrls(ver,fn){const rel=ghRelUrl(ver,fn);return UPD_MIRRORS.map(m=>m+rel).concat([rel]);}
 function updSources(){
@@ -1350,6 +1393,7 @@ function updSources(){
   const relLatest='https://github.com/'+UPD.repo+'/releases/latest/download/version.json';
   const rawMan='https://raw.githubusercontent.com/'+UPD.repo+'/main/releases/version.json';
   out.push({name:'GitHub 镜像 · gh-proxy',kind:'gh',url:'https://gh-proxy.com/'+relLatest});
+  out.push({name:'GitHub 镜像 · gh-proxy.org',kind:'gh',url:'https://gh-proxy.org/'+relLatest});
   out.push({name:'GitHub 镜像 · jsDelivr',kind:'gh',url:'https://cdn.jsdelivr.net/gh/'+UPD.repo+'@main/releases/version.json'});
   out.push({name:'GitHub Release 直连',kind:'gh',url:relLatest});
   out.push({name:'GitHub raw 直连',kind:'gh',url:rawMan});
@@ -1362,7 +1406,7 @@ async function fetchJson(url,ms){
 }
 async function checkUpdate(manual){
   if(S.upd.state==='checking'||S.upd.state==='downloading')return;
-  S.upd={state:'checking',msg:'正在检查新版本…',available:S.upd.available||null,latest:S.upd.latest||null,percent:0,source:''};
+  S.upd={state:'checking',msg:'正在检查新版本…',available:S.upd.available||null,latest:S.upd.latest||null,percent:0,received:0,total:0,speed:0,srcIdx:0,srcCount:0,source:'',cached:false,cancelling:false};
   renderUpdBody();
   let latest=null,src='';
   for(const s of updSources()){
@@ -1386,31 +1430,43 @@ async function checkUpdate(manual){
     }catch(e){}
   }
   if(!latest){
-    S.upd={state:'error',msg:'暂时无法获取版本信息（网络不可达或尚未发布）',available:null,latest:null,percent:0,source:''};
+    S.upd={state:'error',msg:'暂时无法获取版本信息（网络不可达或尚未发布）',available:null,latest:null,percent:0,received:0,total:0,speed:0,srcIdx:0,srcCount:0,source:'',cached:false,cancelling:false};
     renderUpdBody();if(manual)toast('检查更新失败，请稍后再试');return;
   }
   const newer=(S.appV.code>0&&latest.code>0)?latest.code>S.appV.code:cmpVer(latest.version,appVer())>0;
   if(newer){
-    S.upd={state:'available',msg:'发现新版本 v'+latest.version,available:latest,latest,percent:0,source:src};
-    renderUpdBody();if(manual)toast('发现新版本 v'+latest.version);
+    S.upd={state:'available',msg:'发现新版本 v'+latest.version,available:latest,latest,percent:0,received:0,total:0,speed:0,srcIdx:0,srcCount:0,source:src,cached:false,cancelling:false};
+    renderUpdBody();
+    if(S.appV.native)await refreshCached(latest);
+    if(manual)toast('发现新版本 v'+latest.version);
   }else{
-    S.upd={state:'latest',msg:'当前已是最新版本 v'+appVer(),available:null,latest:null,percent:0,source:src};
+    S.upd={state:'latest',msg:'当前已是最新版本 v'+appVer(),available:null,latest:null,percent:0,received:0,total:0,speed:0,srcIdx:0,srcCount:0,source:src,cached:false,cancelling:false};
     renderUpdBody();if(manual)toast('已是最新版本');
   }
 }
 async function startUpdate(){
   const l=S.upd.available;if(!l)return;
+  if(S.upd.state==='checking'||S.upd.state==='downloading')return;
   const nb=nativeBridge();
   if(S.appV.native&&nb&&typeof nb.downloadAndInstall==='function'){
-    S.upd=Object.assign({},S.upd,{state:'downloading',percent:0,msg:'正在下载 v'+l.version+'…'});
+    S.upd=Object.assign({},S.upd,{state:'downloading',percent:0,speed:0,received:0,srcIdx:0,srcCount:0,cancelling:false,msg:'正在下载 v'+l.version+'… 0%'});
     renderUpdBody();
     try{
-      await nb.downloadAndInstall({urls:l.urls,sha256:l.sha256,size:l.size||0,fileName:l.fileName,version:l.version});
-      S.upd=Object.assign({},S.upd,{state:'done',percent:100,msg:'v'+l.version+' 下载与校验通过，已调起系统安装'});
+      const r=await nb.downloadAndInstall({urls:l.urls,sha256:l.sha256,size:l.size||0,fileName:l.fileName,version:l.version});
+      const reused=!!(r&&r.cached);
+      S.upd=Object.assign({},S.upd,{state:'done',percent:100,speed:0,cached:true,cancelling:false,
+        msg:reused?('已用本机校验过的 v'+l.version+' 安装包调起系统安装（未重复下载）'):('v'+l.version+' 下载与校验通过，已调起系统安装')});
       renderUpdBody();
     }catch(e){
-      S.upd=Object.assign({},S.upd,{state:'error',msg:'升级失败：'+((e&&e.message)||e||'未知错误')});
-      renderUpdBody();
+      const msgTxt=String((e&&e.message)||e||'');
+      if((e&&e.code==='CANCELLED')||/取消/.test(msgTxt)){
+        S.upd=Object.assign({},S.upd,{state:'available',percent:0,speed:0,received:0,cancelling:false,msg:'已取消下载，可重新开始'});
+        renderUpdBody();toast('已取消下载');
+      }else{
+        S.upd=Object.assign({},S.upd,{state:'error',percent:0,speed:0,received:0,cancelling:false,msg:'升级失败：'+(msgTxt||'未知错误')});
+        renderUpdBody();
+        refreshCached(l);
+      }
     }
     return;
   }
@@ -1763,6 +1819,12 @@ document.addEventListener('click',ev=>{
   if(a==='export-csv'){exportCSV();return;}
   if(a==='upd-check'){checkUpdate(true);return;}
   if(a==='upd-go'){startUpdate();return;}
+  if(a==='upd-cancel'){
+    if(S.upd.state!=='downloading'||S.upd.cancelling)return;
+    S.upd.cancelling=true;renderUpdBody();
+    const nb=nativeBridge();if(nb&&typeof nb.cancelDownload==='function'){try{nb.cancelDownload();}catch(e){}}
+    toast('正在取消下载');return;
+  }
   if(a==='save-mchub'){
     const inp=document.getElementById('mchubInput');
     let v=((inp&&inp.value)||'').trim().replace(/\/+$/,'');

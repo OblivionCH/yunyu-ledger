@@ -1,6 +1,6 @@
 {
   "name": "yunyu-ledger",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "private": true,
   "description": "云屿记账 — 家庭开销与医疗照护记账 App（Web / Android APK，应用内自升级）",
   "scripts": {
