@@ -1,12 +1,12 @@
 {
-  "version": "1.0.1",
-  "code": 2,
+  "version": "1.0.2",
+  "code": 3,
   "minAndroid": 8,
   "publishedAt": "2026-12-26",
-  "notes": "应用图标换成首页左上角的品牌新芽（青绿渐变 + 白色线描嫩芽），启动页同步更新；整体与 App 内主色更统一",
+  "notes": "不在同一局域网或软件中心不可用时可走 GitHub 镜像：更新源新增 gh-proxy、jsDelivr 镜像并回退 GitHub 直连；下载安装包自动按 gh-proxy.com → ghproxy.net → hk.gh-proxy.com → GitHub 直连顺序重试，任一下载经 SHA-256 校验通过后安装",
   "apk": {
-    "name": "yunyu-ledger-1.0.1.apk",
-    "size": 3584853,
-    "sha256": "fbdc7d21f13bb415a7260e7e5a5b8de946d13a45b6bfaff7b0ad0f2b3b6f99cf"
+    "name": "yunyu-ledger-1.0.2.apk",
+    "size": 3585136,
+    "sha256": "333eb2319fb88346f85b779de93061455e0778619565518d21edb949e48dfbe5"
   }
 }
