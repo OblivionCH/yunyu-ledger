@@ -1,0 +1,13 @@
+{
+  "appId": "club.yunyu.ledger",
+  "appName": "云屿记账",
+  "webDir": "web",
+  "server": {
+    "androidScheme": "https",
+    "cleartext": true
+  },
+  "android": {
+    "allowMixedContent": true,
+    "backgroundColor": "#f6f8f5"
+  }
+}

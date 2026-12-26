@@ -1,0 +1,18 @@
+{
+  "name": "yunyu-ledger",
+  "version": "1.0.0",
+  "private": true,
+  "description": "云屿记账 — 家庭开销与医疗照护记账 App（Web / Android APK，应用内自升级）",
+  "scripts": {
+    "web": "node tools/sync-web.mjs",
+    "apk": "bash tools/build-apk.sh",
+    "bump": "node tools/bump-version.mjs",
+    "release": "node tools/release.mjs",
+    "publish:mchub": "node tools/publish-mchub.mjs"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.6.11",
+    "@capacitor/cli": "^7.6.11",
+    "@capacitor/core": "^7.6.11"
+  }
+}

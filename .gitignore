@@ -1,0 +1,32 @@
+# 依赖与构建产物
+node_modules/
+dist/
+web/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/app/src/main/assets/public
+android/app/src/main/assets/capacitor.config.json
+android/app/src/main/assets/capacitor.plugins.json
+android/capacitor-cordova-android-plugins/
+android/app/src/main/res/xml/config.xml
+android/app/capacitor.build.gradle
+android/capacitor.settings.gradle
+*.apk
+*.aab
+*.jks
+*.keystore
+
+# 本机工具链与签名（绝不入库）
+.tools/
+
+# 工作区与本机记录
+.workbuddy/
+.e2e-shots/
+
+# 临时文件
+_*
+*.log
+.DS_Store
+Thumbs.db
