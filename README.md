@@ -40,11 +40,11 @@
 APK 内置「我的 → 版本与更新」：
 
 1. 依次检查更新源：**云屿软件中心**（同一局域网，若已填写地址）→ **GitHub 镜像**（gh-proxy.com、gh-proxy.org、jsDelivr）→ **GitHub Release 直连** → **raw 直连**。不在同一局域网（软件中心不可达）或国外访问慢时，自动落到镜像，无需手动切换
-2. 发现新版本后，原生层**双源竞速**下载 APK：两个工作线程同时从候选源下载（gh-proxy.com / gh-proxy.org / ghproxy.net / hk.gh-proxy.com 镜像，最后 GitHub 直连；软件中心发现时先试软件中心下载），谁先完成且 SHA-256 与大小校验通过就用谁；某个源无数据超过 10 秒自动断开换下一个。界面实时显示百分比、速度、约剩时间、已下载大小与源序号，下载中可随时「取消下载」
-3. 校验通过后通过 FileProvider 调起系统安装，覆盖安装保留本机账本与照片；已校验的安装包保留在本机（`Android/data/club.yunyu.ledger/files/updates/`），未装成功时按钮变为「安装已下载的 / 重新安装」，**不会重复下载**
-4. 首次安装需允许「安装未知应用」，应用会引导到系统设置页
+2. 发现新版本后，由**前台服务 `UpdateService`** 在后台下载 APK（持有部分唤醒锁 + WifiLock，应用切到后台、锁屏后仍继续；通知栏实时显示进度，Android 13+ 首次会请求通知权限）：两个工作线程**双源竞速**从候选源下载（gh-proxy.com / gh-proxy.org / ghproxy.net / hk.gh-proxy.com 镜像，最后 GitHub 直连；软件中心发现时先试软件中心下载），谁先完成且 SHA-256 与大小校验通过就用谁；某个源无数据超过 10 秒自动断开换下一个。界面实时显示百分比、速度、约剩时间、已下载大小与源序号，下载中可随时「取消下载」；回到前台时从原生状态快照恢复进度/完成/失败界面
+3. 校验通过后通过 FileProvider 调起系统安装，覆盖安装保留本机账本与照片；应用在前台时自动调起安装，在后台时发「已下载完成，点此安装」通知（点按由 `MainActivity` 自动调起安装，避免 Android 10+ 后台启动 Activity 限制）；已校验的安装包保留在本机（`Android/data/club.yunyu.ledger/files/updates/`），未装成功时按钮为「立即安装 / 重新安装」，**不会重复下载**
+4. 首次安装需允许「安装未知应用」，应用会引导到系统设置页；已下载过的升级包不会再下第二次
 
-原生桥 `LedgerNative`（`android/app/src/main/java/club/yunyu/ledger/LedgerNativePlugin.java`）：`getVersion`、`hasCached`、`canInstall`、`openInstallSettings`、`downloadAndInstall`、`cancelDownload`、`downloadProgress` 事件（percent / received / total / speed / index / count）；返回键先交给网页层 `window.__handleBack()` 关闭弹层 / 回到上一分段 / 回到记账台，再由系统处理。
+原生桥 `LedgerNative`（`android/app/src/main/java/club/yunyu/ledger/LedgerNativePlugin.java`）：`getVersion`、`hasCached`、`installCached`、`startDownload`、`getDownloadState`、`cancelDownload`、`canInstall`、`openInstallSettings`、`downloadAndInstall`（兼容）；事件 `downloadProgress`（percent / received / total / speed / index / count）与 `downloadState`（状态快照）。后台下载、通知与唤醒锁在 `UpdateService.java`，全局状态在 `UpdateState.java`，安装工具在 `UpdateInstall.java`；权限：`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_DATA_SYNC`、`POST_NOTIFICATIONS`、`WAKE_LOCK`、`ACCESS_WIFI_STATE`；返回键先交给网页层 `window.__handleBack()` 关闭弹层 / 回到上一分段 / 回到记账台，再由系统处理。
 
 ## 开发与构建
 
