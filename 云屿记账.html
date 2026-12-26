@@ -403,7 +403,7 @@ textarea.inp{resize:vertical;min-height:62px}
 /* 云屿记账：快记优先，树只是回顾形态。所有数据仅存本机，不联网。
  * APP_VERSION 由 tools/bump-version.mjs 同步（与 APK versionName 一致） */
 const KEY='yunyu_ledger_v1';
-const APP_VERSION='1.0.1';
+const APP_VERSION='1.0.2';
 const UPD={repo:'OblivionCH/yunyu-ledger',pkg:'club.yunyu.ledger'};
 const PAYS=['微信','支付宝','银行卡','现金','医保','其他'];
 const THEMES={
@@ -1336,16 +1336,23 @@ function updBodyHTML(){
   if(u.available)h+=`<button class="btn btn-sm btn-primary" data-act="upd-go">${nat?'立即升级':'下载'} v${esc(u.available.version)}</button>`;
   h+=`</div>`;
   h+=`<div class="upd-cfg"><input class="inp" id="mchubInput" placeholder="云屿软件中心地址（可选）如 http://192.168.1.5:8787" value="${esc(S.data.settings.mchub||'')}"><button class="btn btn-sm btn-line" data-act="save-mchub">保存</button></div>
-    <div class="hint">升级优先走云屿软件中心（同一局域网，更快），其次 GitHub Release；安装包下载后先校验 SHA-256 再调起安装。${nat?'':' 网页预览版点「下载」会在新页面打开安装包地址。'}</div>`;
+    <div class="hint">同一局域网优先走云屿软件中心（更快）；不在同一局域网或软件中心不可达时，自动改走 GitHub 镜像（gh-proxy、jsDelivr）再回退 GitHub 直连。下载安装包会依次尝试多个地址并校验 SHA-256。${nat?'':' 网页预览版点「下载」会在新页面打开安装包地址。'}</div>`;
   return h;
 }
 function renderUpdBody(){const b=document.getElementById('updBody');if(b)b.innerHTML=updBodyHTML();updateNavDot();}
+const UPD_MIRRORS=['https://gh-proxy.com/','https://ghproxy.net/','https://hk.gh-proxy.com/'];
+function ghRelUrl(ver,fn){return 'https://github.com/'+UPD.repo+'/releases/download/v'+ver+'/'+fn;}
+function ghAssetUrls(ver,fn){const rel=ghRelUrl(ver,fn);return UPD_MIRRORS.map(m=>m+rel).concat([rel]);}
 function updSources(){
   const out=[],base=(S.data.settings.mchub||'').trim().replace(/\/+$/,'');
-  if(/^https?:\/\//i.test(base))out.push({name:'云屿软件中心 · '+base.replace(/^https?:\/\//i,''),kind:'mchub',base,
+  if(/^https?:\/\//i.test(base))out.push({name:'云屿软件中心 · '+base.replace(/^https?:\/\//i,''),kind:'mchub',base,ms:3500,
     url:base+'/api/apps/'+encodeURIComponent(UPD.pkg)+'/latest?channel=stable'});
-  out.push({name:'GitHub Release',kind:'gh',url:'https://github.com/'+UPD.repo+'/releases/latest/download/version.json'});
-  out.push({name:'GitHub raw 清单',kind:'gh',url:'https://raw.githubusercontent.com/'+UPD.repo+'/main/releases/version.json'});
+  const relLatest='https://github.com/'+UPD.repo+'/releases/latest/download/version.json';
+  const rawMan='https://raw.githubusercontent.com/'+UPD.repo+'/main/releases/version.json';
+  out.push({name:'GitHub 镜像 · gh-proxy',kind:'gh',url:'https://gh-proxy.com/'+relLatest});
+  out.push({name:'GitHub 镜像 · jsDelivr',kind:'gh',url:'https://cdn.jsdelivr.net/gh/'+UPD.repo+'@main/releases/version.json'});
+  out.push({name:'GitHub Release 直连',kind:'gh',url:relLatest});
+  out.push({name:'GitHub raw 直连',kind:'gh',url:rawMan});
   return out;
 }
 async function fetchJson(url,ms){
@@ -1360,18 +1367,20 @@ async function checkUpdate(manual){
   let latest=null,src='';
   for(const s of updSources()){
     try{
-      const j=await fetchJson(s.url,5500);
+      const j=await fetchJson(s.url,s.ms||5200);
       if(s.kind==='mchub'){
         const d=(j&&j.data)||j||{};
         if(!d.versionName||!d.sha256)throw new Error('bad');
         const u=d.url||('/api/apps/'+encodeURIComponent(UPD.pkg)+'/download/'+d.id);
-        latest={version:d.versionName,code:Number(d.versionCode)||0,notes:d.changelog||'',size:Number(d.size)||0,sha256:d.sha256,
-          fileName:d.fileName||('yunyu-ledger-'+d.versionName+'.apk'),urls:[/^https?:\/\//i.test(u)?u:(s.base+u)]};
+        const fn=d.fileName||('yunyu-ledger-'+d.versionName+'.apk');
+        const ghFn='yunyu-ledger-'+d.versionName+'.apk';
+        latest={version:d.versionName,code:Number(d.versionCode)||0,notes:d.changelog||'',size:Number(d.size)||0,sha256:d.sha256,fileName:fn,
+          urls:[/^https?:\/\//i.test(u)?u:(s.base+u)].concat(ghAssetUrls(d.versionName,ghFn))};
       }else{
         if(!j||!j.version||!j.apk||!j.apk.sha256)throw new Error('bad');
         const fn=j.apk.name||('yunyu-ledger-'+j.version+'.apk');
         latest={version:j.version,code:Number(j.code)||0,notes:j.notes||'',size:Number(j.apk.size)||0,sha256:j.apk.sha256,fileName:fn,
-          urls:['https://github.com/'+UPD.repo+'/releases/download/v'+j.version+'/'+fn]};
+          urls:ghAssetUrls(j.version,fn)};
       }
       src=s.name;break;
     }catch(e){}
