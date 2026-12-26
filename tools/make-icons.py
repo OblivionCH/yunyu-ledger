@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""生成云屿记账 Android 图标与启动图（青绿底 + 白币 ¥ + 双叶新芽），可重复运行。
+"""生成云屿记账 Android 图标与启动图 —— 直接复刻 H5 首页左上角的品牌图标：
+青绿对角渐变圆角方块（#4e9a6a → #2f6e49）+ 白色线描新芽（同一段 SVG path）。
 
 用法：python tools/make-icons.py
 依赖：Pillow（python -m pip install pillow）
@@ -7,27 +8,23 @@
   android/app/src/main/res/mipmap-*/ic_launcher.png | ic_launcher_round.png | ic_launcher_foreground.png
   android/app/src/main/res/drawable*/splash.png
   android/app/src/main/res/values/ic_launcher_background.xml
-  assets/icon-512.png（README / 软件中心展示用）
+  assets/icon-512.png / assets/icon-foreground-512.png（README / 软件中心展示用）
 """
 import math
 import os
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
 RES = os.path.join(ROOT, 'android', 'app', 'src', 'main', 'res')
 ASSETS = os.path.join(ROOT, 'assets')
 
-# 与 H5 主色一致：#4e9a6a（青绿）
-BG_TOP = (102, 184, 134)
-BG_BOT = (47, 110, 73)
-DEEP = (38, 84, 58)
-PAPER = (255, 253, 245)
-MINT = (214, 241, 222)
-MINT_DARK = (158, 216, 176)
+# 与 H5 变量一致：--brand:#4e9a6a  --deep:#2f6e49  --sky1:#eef7f0
+BRAND = (78, 154, 106)
+DEEP = (47, 110, 73)
 SPLASH_BG = (246, 248, 245)
 TITLE = (35, 64, 47)
-MUTED = (107, 131, 117)
+MUTED = (108, 133, 111)
 
 FONT_CANDIDATES = [
     'C:/Windows/Fonts/msyhbd.ttc',
@@ -38,148 +35,125 @@ FONT_CANDIDATES = [
 FONT_BOLD = next((f for f in FONT_CANDIDATES if os.path.exists(f)), FONT_CANDIDATES[0])
 FONT_REG = 'C:/Windows/Fonts/msyh.ttc' if os.path.exists('C:/Windows/Fonts/msyh.ttc') else FONT_BOLD
 
-# 各密度图标边长（dp=48）与自适应前景边长（108dp）
+# 各密度传统图标边长（48dp 基准）与自适应前景边长（108dp 基准）
 ICON_SIZES = {'mdpi': 48, 'hdpi': 72, 'xhdpi': 96, 'xxhdpi': 144, 'xxxhdpi': 192}
 FG_SIZES = {'mdpi': 108, 'hdpi': 162, 'xhdpi': 216, 'xxhdpi': 324, 'xxxhdpi': 432}
 
-
-def font(path, size):
-    return ImageFont.truetype(path, max(6, int(size)))
-
-
-def vgrad(size, top, bottom, radius_ratio=0.0, scale=4):
-    """垂直渐变；radius_ratio>0 时裁成圆角矩形（scale 为超采样倍数）"""
-    S = size * scale if radius_ratio > 0 else size
-    grad = Image.new('RGBA', (S, S))
-    gd = ImageDraw.Draw(grad)
-    for y in range(S):
-        k = y / max(1, S - 1)
-        c = tuple(int(top[i] + (bottom[i] - top[i]) * k) for i in range(3)) + (255,)
-        gd.line([(0, y), (S, y)], fill=c)
-    if radius_ratio > 0:
-        mask = Image.new('L', (S, S), 0)
-        ImageDraw.Draw(mask).rounded_rectangle((0, 0, S - 1, S - 1), radius=int(S * radius_ratio), fill=255)
-        out = Image.new('RGBA', (S, S), (0, 0, 0, 0))
-        out.paste(grad, (0, 0), mask)
-        return out
-    return grad
+ROUND_RATIO = 0.26       # 圆角方块圆角比例（对齐首页 .bicon 圆角观感）
+SPAN_ICON = 0.64         # 传统图标里 24 单位 viewBox 占画布比例
+SPAN_FG = 0.60           # 自适应前景里 viewBox 占画布比例（白芽落在安全区内）
 
 
-def leaf(w, h, color):
-    """一片斜向上的叶子（返回 RGBA 图层，尺寸约 w×h）"""
-    layer = Image.new('RGBA', (w, h), (0, 0, 0, 0))
+def cubic(p0, p1, p2, p3, n=96):
+    """三次贝塞尔采样为折线点"""
+    pts = []
+    for i in range(n + 1):
+        t = i / n
+        u = 1 - t
+        x = u ** 3 * p0[0] + 3 * u * u * t * p1[0] + 3 * u * t * t * p2[0] + t ** 3 * p3[0]
+        y = u ** 3 * p0[1] + 3 * u * u * t * p1[1] + 3 * u * t * t * p2[1] + t ** 3 * p3[1]
+        pts.append((x, y))
+    return pts
+
+
+# 与首页左上角 <svg viewBox="0 0 24 24"> 相同的三条路径（24 单位坐标系）：
+#   M12 21V8
+#   M12 13C8 13 5 10 5 6c4 0 7 2 7 7Z
+#   m0-3c0-4 3-7 7-7 0 4-3 7-7 7Z   （相对 M12 10）
+STEM = [(12, 21), (12, 8)]
+LEFT_LEAF = (cubic((12, 13), (8, 13), (5, 10), (5, 6))
+             + cubic((5, 6), (9, 6), (12, 8), (12, 13)))
+RIGHT_LEAF = (cubic((12, 10), (12, 6), (15, 3), (19, 3))
+              + cubic((19, 3), (19, 7), (16, 10), (12, 10)))
+
+
+def diag_gradient(S, c1, c2, angle_deg=145.0):
+    """CSS linear-gradient(145deg, c1, c2)：左上亮青绿 → 右下深绿"""
+    N = 256
+    g = Image.new('L', (N, N))
+    px = g.load()
+    rad = math.radians(angle_deg)
+    dx, dy = math.sin(rad), -math.cos(rad)
+    pmin = min(0.0, dx) + min(0.0, dy)
+    pmax = max(0.0, dx) + max(0.0, dy)
+    for y in range(N):
+        ny = (y + 0.5) / N
+        for x in range(N):
+            proj = (x + 0.5) / N * dx + ny * dy
+            t = (proj - pmin) / (pmax - pmin)
+            px[x, y] = int(max(0.0, min(1.0, t)) * 255)
+    g = g.resize((S, S), Image.BICUBIC)
+    return ImageOps.colorize(g, black=c1, white=c2).convert('RGBA')
+
+
+def stroke(draw, pts, width, fill=(255, 255, 255, 255)):
+    """圆头圆角折线描边（模拟 SVG stroke-linecap/linejoin=round）"""
+    r = width / 2.0
+    for i in range(len(pts) - 1):
+        draw.line([pts[i], pts[i + 1]], fill=fill, width=int(round(width)))
+    for p in pts:
+        draw.ellipse((p[0] - r, p[1] - r, p[0] + r, p[1] + r), fill=fill)
+
+
+def sprout_layer(S, span):
+    """白色新芽线稿图层（S×S，viewBox 居中占 span 比例，SVG 线宽 2 单位保持等比）"""
+    layer = Image.new('RGBA', (S, S), (0, 0, 0, 0))
     d = ImageDraw.Draw(layer)
-    d.ellipse((0, 0, w - 1, h - 1), fill=color)
+    k = S * span / 24.0
+    ox = S / 2.0 - 12 * k
+    oy = S / 2.0 - 12 * k
+
+    def tr(pts):
+        return [(ox + x * k, oy + y * k) for x, y in pts]
+
+    w = 2.0 * k
+    stroke(d, tr(STEM), w)
+    stroke(d, tr(LEFT_LEAF), w)
+    stroke(d, tr(RIGHT_LEAF), w)
     return layer
 
 
-def emblem(img, S, scale=1.0, cy_ratio=0.575):
-    """在 img 中央绘制「白币 ¥ + 双叶新芽」徽标；S 为画布边长，scale 控制整体大小"""
-    d = ImageDraw.Draw(img)
-    cx = S * 0.5
-    r = S * 0.252 * scale
-    cy = S * cy_ratio + (S * 0.5 - S * cy_ratio) * (1 - scale) * 0.6
-
-    # 新芽：两根短茎 + 两片叶子（在币后方）
-    stem_w = max(2, int(S * 0.022 * scale))
-    top_y = cy - r - S * 0.215 * scale
-    d.line([(cx, cy - r * 0.55), (cx, cy - r - S * 0.06 * scale)], fill=DEEP, width=stem_w)
-    lw, lh = int(S * 0.215 * scale), int(S * 0.105 * scale)
-    for sign, deg, col in ((-1, 34, MINT), (1, -34, MINT_DARK)):
-        lf = leaf(lw, lh, col + (255,))
-        lf = lf.rotate(deg, expand=True, resample=Image.BICUBIC)
-        lx = int(cx - lw * 0.50 + sign * lw * 0.48 - (lf.width - lw) / 2)
-        ly = int(top_y + lh * 0.55 - lf.height / 2 + (6 if sign > 0 else 0) * (S / 100) * 0)
-        if sign > 0:
-            lx += int(lw * 0.06)
-        else:
-            lx -= int(lw * 0.06)
-        img.alpha_composite(lf, (lx, ly))
-
-    # 白币：柔和投影 + 圆面 + 内圈 + ¥
-    shadow = Image.new('RGBA', (int(r * 2.5), int(r * 2.5)), (0, 0, 0, 0))
-    sd = ImageDraw.Draw(shadow)
-    pad = r * 0.25
-    sd.ellipse((pad, pad + r * 0.10, pad + 2 * r, pad + 2 * r + r * 0.10), fill=(18, 52, 34, 110))
-    shadow = shadow.filter(ImageFilter.GaussianBlur(r * 0.09))
-    img.alpha_composite(shadow, (int(cx - r * 1.25), int(cy - r * 1.25)))
-    d = ImageDraw.Draw(img)
-    d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=PAPER)
-    # 内圈细环（币沿）
-    rin = r * 0.855
-    d.ellipse((cx - rin, cy - rin, cx + rin, cy + rin), outline=DEEP + (70,), width=max(2, int(S * 0.011 * scale)))
-    # ¥ 符号
-    f = font(FONT_BOLD, r * 1.32)
-    glyph = '¥'
-    box = d.textbbox((0, 0), glyph, font=f)
-    tw, th = box[2] - box[0], box[3] - box[1]
-    d.text((cx - tw / 2 - box[0], cy - th / 2 - box[1] + r * 0.02), glyph, font=f, fill=DEEP)
-    return img
-
-
-def full_icon(size, round_mask=False, scale=4):
-    """传统图标（圆角方形 / 圆形），带纸色内描边与渐变底"""
-    S = size * scale
+def full_icon(size, round_mask=False, span=SPAN_ICON, ss=4):
+    """App 图标：青绿渐变底 + 白色新芽；可裁圆角方形或圆形（传统图标）"""
+    S = size * ss
+    img = diag_gradient(S, BRAND, DEEP)
+    img.alpha_composite(sprout_layer(S, span))
+    mask = Image.new('L', (S, S), 0)
+    md = ImageDraw.Draw(mask)
     if round_mask:
-        img = vgrad(S, BG_TOP, BG_BOT, 1.0, scale=1)  # 已是 S×S，圆角由下方圆形蒙版处理
-        mask = Image.new('L', (S, S), 0)
-        ImageDraw.Draw(mask).ellipse((0, 0, S - 1, S - 1), fill=255)
+        md.ellipse((0, 0, S - 1, S - 1), fill=255)
     else:
-        img = vgrad(S, BG_TOP, BG_BOT, 0.225, scale=1)
-        mask = None
-    emblem(img, S, 0.98)
-    d = ImageDraw.Draw(img)
-    # 顶部高光弧，增加质感
-    hl = Image.new('RGBA', (S, S), (0, 0, 0, 0))
-    hd = ImageDraw.Draw(hl)
-    hd.ellipse((S * 0.10, -S * 0.55, S * 0.90, S * 0.42), fill=(255, 255, 255, 26))
-    img.alpha_composite(hl)
-    if round_mask:
-        ring = Image.new('RGBA', (S, S), (0, 0, 0, 0))
-        ImageDraw.Draw(ring).ellipse((S * 0.022, S * 0.022, S * 0.978, S * 0.978),
-                                     outline=PAPER + (120,), width=max(2, S // 100))
-        img.alpha_composite(ring)
-    else:
-        ring = Image.new('RGBA', (S, S), (0, 0, 0, 0))
-        ImageDraw.Draw(ring).rounded_rectangle((S * 0.030, S * 0.030, S * 0.970, S * 0.970),
-                                               radius=int(S * 0.205), outline=PAPER + (105,),
-                                               width=max(2, S // 96))
-        img.alpha_composite(ring)
+        md.rounded_rectangle((0, 0, S - 1, S - 1), radius=int(round(S * ROUND_RATIO)), fill=255)
+    out = Image.new('RGBA', (S, S), (0, 0, 0, 0))
+    out.paste(img, (0, 0), mask)
+    return out.resize((size, size), Image.LANCZOS)
+
+
+def foreground(size, ss=4):
+    """自适应图标前景（108dp 画布）：满幅渐变 + 居中白芽，系统蒙版裁形"""
+    S = size * ss
+    img = diag_gradient(S, BRAND, DEEP)
+    img.alpha_composite(sprout_layer(S, SPAN_FG))
     return img.resize((size, size), Image.LANCZOS)
 
 
-def foreground(size, scale=4):
-    """自适应图标前景（108dp 画布）：满幅渐变底 + 居中徽标，内容落在 66dp 安全圆内"""
-    S = size * scale
-    img = vgrad(S, BG_TOP, BG_BOT)
-    # 中心柔光，提升小尺寸下的层次
-    glow = Image.new('RGBA', (S, S), (0, 0, 0, 0))
-    ImageDraw.Draw(glow).ellipse((S * 0.12, S * 0.02, S * 0.88, S * 0.80), fill=(255, 255, 255, 30))
-    glow = glow.filter(ImageFilter.GaussianBlur(S * 0.06))
-    img.alpha_composite(glow)
-    emblem(img, S, 1.0)
-    return img.resize((size, size), Image.LANCZOS)
-
-
-def splash(w, h, scale=2):
+def splash(w, h, scale=3):
     W, H = w * scale, h * scale
     img = Image.new('RGBA', (W, H), SPLASH_BG + (255,))
     d = ImageDraw.Draw(img)
-    # 底部淡淡的弧形色块
-    d.ellipse((-W * 0.35, H * 0.78, W * 0.65, H * 1.45), fill=(228, 241, 232, 255))
-    d.ellipse((W * 0.55, H * 0.84, W * 1.45, H * 1.55), fill=(233, 244, 236, 255))
-    side = int(min(W, H) * 0.26)
-    icon = full_icon(side, False, scale=1)
-    x, y = (W - side) // 2, int(H * 0.36)
+    side = int(min(W, H) * 0.27)
+    icon = full_icon(side, False, ss=2)
+    x, y = (W - side) // 2, int(H * 0.37)
     img.alpha_composite(icon, (x, y))
-    ft = font(FONT_BOLD, min(W, H) * 0.078)
+    ft = ImageFont.truetype(FONT_BOLD, max(8, int(min(W, H) * 0.078)))
     text = '云屿记账'
     box = d.textbbox((0, 0), text, font=ft)
-    d.text(((W - (box[2] - box[0])) / 2 - box[0], y + side + H * 0.035), text, font=ft, fill=TITLE)
-    fs = font(FONT_REG, min(W, H) * 0.036)
+    d.text(((W - (box[2] - box[0])) / 2 - box[0], y + side + int(H * 0.040)), text, font=ft, fill=TITLE)
+    fs = ImageFont.truetype(FONT_REG, max(8, int(min(W, H) * 0.036)))
     sub = '随手记 · 慢慢看'
-    box = d.textbbox((0, 0), sub, font=fs)
-    d.text(((W - (box[2] - box[0])) / 2 - box[0], y + side + H * 0.035 + (box[3] * 2.55)), sub, font=fs, fill=MUTED)
+    box2 = d.textbbox((0, 0), sub, font=fs)
+    d.text(((W - (box2[2] - box2[0])) / 2 - box2[0], y + side + int(H * 0.040) + int((box[3] - box[1]) * 1.75)),
+           sub, font=fs, fill=MUTED)
     return img.convert('RGB').resize((w, h), Image.LANCZOS)
 
 
@@ -198,26 +172,27 @@ def main():
     os.makedirs(vals, exist_ok=True)
     with open(os.path.join(vals, 'ic_launcher_background.xml'), 'w', encoding='utf-8') as f:
         f.write('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n'
-                '    <color name="ic_launcher_background">#2F6E49</color>\n</resources>\n')
-    # 旧版 drawable 兜底背景同步成主题色
+                '    <color name="ic_launcher_background">#4E9A6A</color>\n</resources>\n')
     with open(os.path.join(RES, 'drawable', 'ic_launcher_background.xml'), 'w', encoding='utf-8') as f:
         f.write('<?xml version="1.0" encoding="utf-8"?>\n<shape xmlns:android="http://schemas.android.com/apk/res/android">\n'
-                '    <solid android:color="#2F6E49" />\n</shape>\n')
+                '    <solid android:color="#4E9A6A" />\n</shape>\n')
 
+    n_splash = 0
     for entry in sorted(os.listdir(RES)):
         if not entry.startswith('drawable'):
             continue
-        folder = os.path.join(RES, entry)
-        sp = os.path.join(folder, 'splash.png')
+        sp = os.path.join(RES, entry, 'splash.png')
         if os.path.isfile(sp):
             with Image.open(sp) as im:
                 w, h = im.size
             splash(w, h).save(sp)
+            n_splash += 1
 
     os.makedirs(ASSETS, exist_ok=True)
-    full_icon(512, False, scale=2).save(os.path.join(ASSETS, 'icon-512.png'))
-    foreground(512, scale=2).save(os.path.join(ASSETS, 'icon-foreground-512.png'))
-    print('图标与启动图已生成：icon=%s foreground=%s splash=%s' % (ICON_SIZES, FG_SIZES, len([e for e in os.listdir(RES) if e.startswith('drawable')])))
+    full_icon(512, False, ss=2).save(os.path.join(ASSETS, 'icon-512.png'))
+    foreground(512, ss=2).save(os.path.join(ASSETS, 'icon-foreground-512.png'))
+    print('已按首页品牌图标重绘：icon=%s foreground=%s 启动图=%d 张' % (
+        '/'.join(ICON_SIZES), '/'.join(FG_SIZES), n_splash))
 
 
 if __name__ == '__main__':
