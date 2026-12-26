@@ -23,24 +23,22 @@ import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
-import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicLongArray;
 
 /**
  * 应用内更新的下载服务（前台服务 + 部分唤醒锁）：
  *  - 应用切到后台 / 锁屏后下载继续，进度显示在系统通知里，下载完成发通知点按安装
- *  - 双源竞速：两个镜像同时下载，先完成且 SHA-256/大小校验通过的胜出；单个源 10 秒无数据自动换下一个
- *  - 取消：断开全部连接并清理临时文件
+ *  - 单源下载、省流量：同一时间只开一个连接，不并行下载两份
+ *  - 卡住自动换源并断点续传：10 秒收不到数据即换下一个源，用 HTTP Range 从已下载的字节处继续，
+ *    不重下整包；只有源不支持 Range 时才从 0 开始（始终只写一份临时文件）
+ *  - 取消：断开连接并清理临时文件
  *  - 状态与进度写入 UpdateState，并通过应用内广播通知原生插件转发给网页层
  */
 public class UpdateService extends Service {
@@ -59,11 +57,12 @@ public class UpdateService extends Service {
 
     private static final String CH_PROGRESS = "yunyu_update_progress";
     private static final String CH_DONE = "yunyu_update_done";
-    private static final int WORKERS = 2;
     private static final int CONNECT_TIMEOUT = 8000;
+    /** 单次读取最长等待：超过 10 秒收不到任何字节视为该源卡住，换源续传 */
     private static final int READ_TIMEOUT = 10000;
     private static final long PROGRESS_INTERVAL_MS = 150;
     private static final long NOTIFY_INTERVAL_MS = 600;
+    private static final String TMP_NAME = "dl.part";
 
     private static volatile DownloadTask activeTask;
 
@@ -150,24 +149,30 @@ public class UpdateService extends Service {
 
     private void runTask(DownloadTask t, File target) {
         File dir = UpdateInstall.updatesDir(this);
+        File tmp = new File(dir, TMP_NAME);
         try {
             if (UpdateInstall.isValidApk(target, t.sha256, t.size)) {
+                if (tmp.exists()) tmp.delete();
                 onDone(target.length());
                 return;
             }
-            downloadWithRace(t, dir);
             if (t.userCancelled) {
                 onCancelled();
                 return;
             }
-            if (t.winner == null) {
+            downloadFromSources(t, tmp);
+            if (t.userCancelled) {
+                onCancelled();
+                return;
+            }
+            if (!t.completed) {
                 onError(t.lastError);
                 return;
             }
             if (target.exists()) target.delete();
-            if (!t.winner.renameTo(target)) {
-                UpdateInstall.copyFile(t.winner, target);
-                t.winner.delete();
+            if (!tmp.renameTo(target)) {
+                UpdateInstall.copyFile(tmp, target);
+                tmp.delete();
             }
             onDone(target.length());
         } catch (Exception e) {
@@ -407,59 +412,54 @@ public class UpdateService extends Service {
         }
     }
 
-    /* ---------- 双源竞速下载 ---------- */
+    /* ---------- 单源下载：卡住换源 + 断点续传 ---------- */
 
-    private void downloadWithRace(DownloadTask t, File dir) throws InterruptedException {
-        int n = Math.min(WORKERS, t.urls.size());
-        final CountDownLatch latch = new CountDownLatch(n);
-        for (int s = 0; s < n; s++) {
-            pool.execute(() -> {
+    /**
+     * 同一时间只连接一个源，只写一份临时文件：
+     * 某个源失败或 10 秒无数据时换下一个源，带上 Range 从已下载的字节处续传；
+     * 一轮下来有进展就再来一轮（最多两轮），全部源都无进展则失败。
+     */
+    private void downloadFromSources(DownloadTask t, File tmp) throws InterruptedException {
+        int n = t.urls.size();
+        if (tmp.exists()) tmp.delete();
+        long have = 0;
+        String lastErr = "所有下载源均失败";
+        for (int round = 0; round < 2; round++) {
+            long startHave = have;
+            for (int i = 0; i < n; i++) {
+                if (t.userCancelled) return;
                 try {
-                    workerLoop(t, dir);
-                } finally {
-                    latch.countDown();
-                }
-            });
-        }
-        latch.await();
-    }
-
-    private void workerLoop(DownloadTask t, File dir) {
-        while (true) {
-            if (t.userCancelled || t.stopped) return;
-            int idx = t.nextIdx.getAndIncrement();
-            if (idx >= t.urls.size()) return;
-            File out = new File(dir, "dl_" + idx + ".tmp");
-            try {
-                if (out.exists()) out.delete();
-                fetchToFile(t, t.urls.get(idx), out, idx);
-                boolean won = false;
-                synchronized (t.lock) {
-                    if (!t.stopped && !t.userCancelled) {
-                        t.stopped = true;
-                        t.winner = out;
-                        won = true;
+                    have = fetchFrom(t, t.urls.get(i), tmp, i, n, have);
+                    if (t.userCancelled) return;
+                    long len = tmp.length();
+                    if (t.size > 0 && len != t.size) {
+                        throw new Exception("安装包大小不符");
                     }
+                    if (!UpdateInstall.sha256Of(tmp).equalsIgnoreCase(t.sha256)) {
+                        // 文件损坏：清掉重下，避免反复校验失败
+                        tmp.delete();
+                        have = 0;
+                        throw new Exception("安装包校验失败（SHA-256 不匹配）");
+                    }
+                    t.completed = true;
+                    return;
+                } catch (Exception e) {
+                    if (t.userCancelled) return;
+                    lastErr = UpdateInstall.msg(e);
+                    have = tmp.exists() ? tmp.length() : 0;
                 }
-                if (won) {
-                    long tot = t.size > 0 ? t.size : out.length();
-                    t.lastPercent = 100;
-                    UpdateState.progress(100, tot, tot, 0, idx + 1, t.urls.size());
-                    broadcastProgress(100, tot, tot, 0, idx + 1, t.urls.size(), true);
-                    t.disconnectAll();
-                } else if (out.exists()) {
-                    out.delete();
-                }
-                return;
-            } catch (Exception e) {
-                if (out.exists()) out.delete();
-                if (t.userCancelled || t.stopped) return;
-                t.lastError = UpdateInstall.msg(e);
             }
+            // 一轮下来没有任何新增字节，再试也不会更好
+            if (have == 0 || have <= startHave) break;
         }
+        t.lastError = lastErr;
     }
 
-    private void fetchToFile(DownloadTask t, String url, File out, int idx) throws Exception {
+    /**
+     * 从单个源把数据写到 out（续传时追加），返回写完后 out 的总字节数。
+     * 失败时保留已写入的字节，供下一个源用 Range 续传。
+     */
+    private long fetchFrom(DownloadTask t, String url, File out, int idx, int count, long have) throws Exception {
         HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
         t.conns.add(conn);
         FileOutputStream fos = null;
@@ -469,39 +469,71 @@ public class UpdateService extends Service {
             conn.setInstanceFollowRedirects(true);
             conn.setRequestProperty("User-Agent", "YunyuLedger/" + UpdateInstall.versionName(this));
             conn.setRequestProperty("Accept-Encoding", "identity");
+            if (have > 0) {
+                conn.setRequestProperty("Range", "bytes=" + have + "-");
+            }
             int code = conn.getResponseCode();
-            if (code != 200) throw new Exception("下载失败 HTTP " + code);
-            long contentLen = conn.getContentLength();
-            long denom = contentLen > 0 ? contentLen : t.size;
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            fos = new FileOutputStream(out);
+            long total;
+            boolean append;
+            if (code == 206) {
+                String cr = conn.getHeaderField("Content-Range"); // bytes start-end/total
+                long start = parseContentRangeStart(cr);
+                long crTotal = parseContentRangeTotal(cr);
+                if (start != have) {
+                    // 源返回的区间与本地不符：不能用，换下一个源（保留已有字节）
+                    throw new Exception("下载源续传区间不符");
+                }
+                total = crTotal > 0 ? crTotal : (conn.getContentLength() > 0 ? have + conn.getContentLength() : t.size);
+                append = true;
+            } else if (code == 200) {
+                // 源不支持 Range：只能从 0 开始，清空旧的部分文件，始终只保留这一份
+                if (have > 0) {
+                    deleteQuietly(out);
+                    have = 0;
+                }
+                long cl = conn.getContentLength();
+                total = cl > 0 ? cl : t.size;
+                append = false;
+            } else if (code == 416 && have > 0) {
+                long crTotal = parseContentRangeTotal(conn.getHeaderField("Content-Range"));
+                if ((t.size > 0 && have == t.size) || (crTotal > 0 && crTotal == have)) return have;
+                deleteQuietly(out);
+                throw new Exception("下载源续传位置无效");
+            } else {
+                throw new Exception("下载失败 HTTP " + code);
+            }
+            long denom = total > 0 ? total : t.size;
+            fos = new FileOutputStream(out, append);
             byte[] buf = new byte[65536];
-            long received = 0, lastAt = System.currentTimeMillis(), lastBytes = 0, speed = 0;
+            long received = have;
+            long lastAt = System.currentTimeMillis();
+            long lastBytes = received;
+            long speed = 0;
             try (InputStream in = conn.getInputStream()) {
                 int n;
                 while ((n = in.read(buf)) > 0) {
-                    if (t.userCancelled || t.stopped) throw new Exception("已停止");
+                    if (t.userCancelled) throw new Exception("已停止");
                     fos.write(buf, 0, n);
-                    md.update(buf, 0, n);
                     received += n;
                     long now = System.currentTimeMillis();
                     if (now - lastAt >= 400) {
                         long inst = (received - lastBytes) * 1000 / Math.max(1, now - lastAt);
-                        speed = speed == 0 ? inst : (speed + inst) / 2;
+                        speed = speed == 0 ? inst : (speed * 2 + inst) / 3;
                         lastAt = now;
                         lastBytes = received;
                     }
-                    reportProgress(t, idx, received, denom, speed);
+                    reportProgress(t, idx, count, received, denom, speed);
                 }
             }
             if (received <= 0) throw new Exception("未收到数据");
-            if (denom > 0 && received != denom) throw new Exception("下载不完整");
-            String hash = UpdateInstall.hex(md.digest());
-            if (!hash.equalsIgnoreCase(t.sha256)) throw new Exception("安装包校验失败（SHA-256 不匹配）");
-            if (t.size > 0 && received != t.size) throw new Exception("安装包大小不符");
+            if (denom > 0 && received < denom) {
+                throw new Exception("连接中断，已下载 " + received + " 字节，可从断点继续");
+            }
+            return received;
         } finally {
             if (fos != null) {
                 try {
+                    fos.flush();
                     fos.close();
                 } catch (Exception ignored) {
                 }
@@ -511,33 +543,53 @@ public class UpdateService extends Service {
         }
     }
 
-    private void reportProgress(DownloadTask t, int idx, long received, long denom, long speed) {
-        t.got.set(idx, received);
-        t.speedBySrc.set(idx, speed);
+    /** 解析 Content-Range: bytes start-end/total 的 start，解析不了返回 -1 */
+    private static long parseContentRangeStart(String cr) {
+        try {
+            if (cr == null) return -1;
+            String s = cr.trim().toLowerCase(Locale.US);
+            if (!s.startsWith("bytes ")) return -1;
+            s = s.substring(6).trim();
+            int dash = s.indexOf('-');
+            if (dash <= 0) return -1;
+            return Long.parseLong(s.substring(0, dash).trim());
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    /** 解析 Content-Range 里的 total，解析不了（如 * 或缺失）返回 -1 */
+    private static long parseContentRangeTotal(String cr) {
+        try {
+            if (cr == null) return -1;
+            int slash = cr.lastIndexOf('/');
+            if (slash < 0) return -1;
+            String s = cr.substring(slash + 1).trim();
+            if (s.equals("*")) return -1;
+            return Long.parseLong(s);
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    private static void deleteQuietly(File f) {
+        try {
+            if (f != null && f.exists()) f.delete();
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void reportProgress(DownloadTask t, int idx, int count, long received, long denom, long speed) {
         long now = System.currentTimeMillis();
         synchronized (t.notifyLock) {
             if (now - t.lastNotify < PROGRESS_INTERVAL_MS) return;
             t.lastNotify = now;
         }
-        long max = 0;
-        int maxIdx = idx;
-        for (int i = 0; i < t.got.length(); i++) {
-            long v = t.got.get(i);
-            if (v > max) {
-                max = v;
-                maxIdx = i;
-            }
-        }
         long d = denom > 0 ? denom : t.size;
-        int pct = d > 0 ? (int) Math.min(99, max * 100 / d) : 0;
-        synchronized (t.lock) {
-            if (pct < t.lastPercent) pct = t.lastPercent;
-            else t.lastPercent = pct;
-        }
-        long sp = t.speedBySrc.get(maxIdx);
-        UpdateState.progress(pct, max, d, sp, maxIdx + 1, t.urls.size());
-        broadcastProgress(pct, max, d, sp, maxIdx + 1, t.urls.size(), false);
-        maybeNotify(pct, sp);
+        int pct = d > 0 ? (int) Math.min(99, received * 100 / d) : 0;
+        UpdateState.progress(pct, received, d, speed, idx + 1, count);
+        broadcastProgress(pct, received, d, speed, idx + 1, count, false);
+        maybeNotify(pct, speed);
     }
 
     static class DownloadTask {
@@ -545,18 +597,12 @@ public class UpdateService extends Service {
         final String sha256;
         final long size;
         final String fileName;
-        final AtomicInteger nextIdx = new AtomicInteger(0);
-        final AtomicLongArray got;
-        final AtomicLongArray speedBySrc;
         final Set<HttpURLConnection> conns = Collections.synchronizedSet(new HashSet<>());
-        final Object lock = new Object();
         final Object notifyLock = new Object();
         volatile boolean userCancelled = false;
-        volatile boolean stopped = false;
         volatile boolean finished = false;
-        volatile File winner = null;
+        volatile boolean completed = false;
         volatile String lastError = "所有下载源均失败";
-        volatile int lastPercent = 0;
         long lastNotify = 0;
 
         DownloadTask(List<String> urls, String sha256, long size, String fileName) {
@@ -564,8 +610,6 @@ public class UpdateService extends Service {
             this.sha256 = sha256;
             this.size = size;
             this.fileName = fileName;
-            this.got = new AtomicLongArray(urls.size());
-            this.speedBySrc = new AtomicLongArray(urls.size());
         }
 
         void cancelByUser() {
@@ -587,13 +631,11 @@ public class UpdateService extends Service {
         }
 
         void cleanupTmps(File dir) {
-            if (winner != null && winner.exists()) winner.delete();
+            deleteQuietly(new File(dir, TMP_NAME));
             for (int i = 0; i < urls.size(); i++) {
-                File f = new File(dir, "dl_" + i + ".tmp");
-                if (f.exists()) f.delete();
+                deleteQuietly(new File(dir, "dl_" + i + ".tmp"));
             }
-            File legacy = new File(dir, "download.tmp");
-            if (legacy.exists()) legacy.delete();
+            deleteQuietly(new File(dir, "download.tmp"));
         }
     }
 }

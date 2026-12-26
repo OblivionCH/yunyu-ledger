@@ -25,7 +25,7 @@ import java.util.concurrent.Executors;
  *  - getVersion：读取真实安装版本（versionName / versionCode）
  *  - hasCached：查询本地是否已有校验通过的升级包（有则可直接安装，不重复下载）
  *  - installCached：直接调起已下载并校验通过的安装包的系统安装界面（前台操作）
- *  - startDownload：启动前台服务 UpdateService 在后台下载升级包（双源竞速、通知栏显示进度，切后台/锁屏继续）
+ *  - startDownload：启动前台服务 UpdateService 在后台下载升级包（单源下载省流量、卡住换源断点续传、通知栏显示进度，切后台/锁屏继续）
  *  - getDownloadState：读取当前下载状态快照（网页层回到前台时恢复进度/完成/失败界面）
  *  - cancelDownload：取消后台下载
  *  - downloadAndInstall：兼容旧调用——本机已有合法安装包则直接安装，否则启动后台下载

@@ -76,6 +76,8 @@ jobs:
               --title "云屿记账 v${VERSION}" \
               --notes-file dist/release-notes.md
           fi
+          # 若 Release 之前被删除标签/重推标签留成了草稿，这里统一恢复为正式发布并设为 latest
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest
           echo "Release $GITHUB_REF_NAME 已发布：${ASSET} + version.json"
 
       - name: Commit version manifest to main
